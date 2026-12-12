@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chaintech + Chain Talents + Red Hat Wallpaper</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #161719;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <script>
+    const canvas = document.getElementById("scene");
+    const ctx = canvas.getContext("2d");
+
+    const REF_W = 1920;
+    const REF_H = 1080;
+
+    // WAVE_AMP = 0 deixa as linhas 100% estáticas e apenas a luz percorrendo
+    const WAVE_AMP = 1.6;
+
+    const STYLE = {
+      bg: "#161719",
+      dimStroke: "rgba(115, 115, 115, 0.34)",
+      brightStroke: "rgba(232, 232, 232, 0.85)",
+      solidNode: "rgba(245, 245, 245, 0.98)",
+      ringNode: "rgba(232, 232, 232, 0.85)",
+      pulseHead: "rgba(255, 255, 255, 1.0)",
+      pulseGlow: "rgba(255, 255, 255, 0.45)",
+      brandWhite: "#E5E5E5",
+      dividerStroke: "rgba(229, 229, 229, 0.22)"
+    };
+
+    let width = 0;
+    let height = 0;
+    let scale = 1;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      scale = Math.min(width / REF_W, height / REF_H);
+      offsetX = (width - REF_W * scale) * 0.5;
+      offsetY = (height - REF_H * scale) * 0.5;
+    }
+
+    window.addEventListener("resize", resize);
+    resize();
+
+    function project(vx, vy, time, waveStrength = 1.0) {
+      if (WAVE_AMP === 0) {
+        return {
+          x: offsetX + vx * scale,
+          y: offsetY + vy * scale
+        };
+      }
+      const waveY = Math.sin(vx * 0.0038 - time * 0.0011) * WAVE_AMP * waveStrength;
+      const waveX = Math.cos(vy * 0.0038 - time * 0.0008) * (WAVE_AMP * 0.4) * waveStrength;
+      return {
+        x: offsetX + (vx + waveX) * scale,
+        y: offsetY + (vy + waveY) * scale
+      };
+    }
+
+    // Motor de grade hexagonal exata (60° por passo)
+    const R = 122;
+    function stepHex(pt, dir, len = 1) {
+      const rad = (Math.PI / 3) * dir;
+      return [
+        pt[0] + R * len * Math.cos(rad),
+        pt[1] + R * len * Math.sin(rad)
+      ];
+    }
+
+    function buildPolyline(start, dirs) {
+      const pts = [start];
+      let curr = start;
+      for (const d of dirs) {
+        const dir = Array.isArray(d) ? d[0] : d;
+        const len = Array.isArray(d) ? d[1] : 1;
+        curr = stepHex(curr, dir, len);
+        pts.push(curr);
+      }
+      return pts;
+    }
+
+    function drawPolyline(pts, time, color, lineWidth, waveStrength) {
+      if (pts.length < 2) return;
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lineWidth * scale;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+
+      pts.forEach(([vx, vy], i) => {
+        const p = project(vx, vy, time, waveStrength);
+        if (i === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      });
+
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function preparePathMetrics(pts) {
+      const segs = [];
+      let total = 0;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const dx = pts[i + 1][0] - pts[i][0];
+        const dy = pts[i + 1][1] - pts[i][1];
+        const len = Math.hypot(dx, dy);
+        segs.push({ a: pts[i], b: pts[i + 1], start: total, len });
+        total += len;
+      }
+      return { segs, total };
+    }
+
+    function pointAtDistance(metrics, dist) {
+      const d = Math.max(0, Math.min(dist, metrics.total));
+      for (const s of metrics.segs) {
+        if (d <= s.start + s.len) {
+          const t = s.len > 0 ? (d - s.start) / s.len : 0;
+          return [
+            s.a[0] + (s.b[0] - s.a[0]) * t,
+            s.a[1] + (s.b[1] - s.a[1]) * t
+          ];
+        }
+      }
+      const last = metrics.segs[metrics.segs.length - 1];
+      return last.b;
+    }
+
+    function drawEnergyPulse(pts, time, speed, periodSec, phaseOffset, tailLen = 110) {
+      const metrics = preparePathMetrics(pts);
+      if (metrics.total <= 0) return;
+
+      const cycle = ((time * 0.001 * speed + phaseOffset) % periodSec) / periodSec;
+      const travelSpan = metrics.total + tailLen;
+      const headDist = cycle * travelSpan;
+      const tailDist = headDist - tailLen;
+
+      if (headDist <= 0 || tailDist >= metrics.total) return;
+
+      const steps = 16;
+      const startD = Math.max(0, tailDist);
+      const endD = Math.min(metrics.total, headDist);
+      if (endD <= startD) return;
+
+      const pStart = project(...pointAtDistance(metrics, startD), time, 1.0);
+      const pEnd = project(...pointAtDistance(metrics, endD), time, 1.0);
+
+      const grad = ctx.createLinearGradient(pStart.x, pStart.y, pEnd.x, pEnd.y);
+      grad.addColorStop(0, "rgba(255, 255, 255, 0)");
+      grad.addColorStop(0.65, "rgba(255, 255, 255, 0.45)");
+      grad.addColorStop(1, "rgba(255, 255, 255, 1)");
+
+      ctx.save();
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 3.0 * scale;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.shadowColor = STYLE.pulseGlow;
+      ctx.shadowBlur = 11 * scale;
+
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const d = startD + ((endD - startD) * i) / steps;
+        const p = project(...pointAtDistance(metrics, d), time, 1.0);
+        if (i === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      }
+      ctx.stroke();
+
+      if (headDist <= metrics.total) {
+        ctx.fillStyle = STYLE.pulseHead;
+        ctx.beginPath();
+        ctx.arc(pEnd.x, pEnd.y, 2.7 * scale, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+
+    function drawSolidDot([vx, vy], time, radius = 6.2) {
+      const p = project(vx, vy, time, 1.0);
+      const glow = 0.5 + 0.5 * Math.sin(time * 0.0028 + vx * 0.015);
+      ctx.save();
+      ctx.fillStyle = STYLE.solidNode;
+      ctx.shadowColor = "rgba(255, 255, 255, 0.55)";
+      ctx.shadowBlur = (4 + 6 * glow) * scale;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, radius * scale * (1 + 0.08 * glow), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawRing([vx, vy], time, radius = 9.0) {
+      const p = project(vx, vy, time, 1.0);
+      const glow = 0.5 + 0.5 * Math.sin(time * 0.0028 + vy * 0.015);
+      ctx.save();
+      ctx.strokeStyle = STYLE.ringNode;
+      ctx.shadowColor = "rgba(255, 255, 255, 0.4)";
+      ctx.shadowBlur = (2 + 5 * glow) * scale;
+      ctx.lineWidth = 1.7 * scale;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, radius * scale * (1 + 0.07 * glow), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawNetwork(time) {
+      const cTopLeft = [825, 425];
+      const cTopRight = stepHex(cTopLeft, 0);
+      const cRight = stepHex(cTopRight, 1);
+      const cBotRight = stepHex(cRight, 2);
+      const cBotLeft = stepHex(cBotRight, 3);
+      const cLeft = stepHex(cBotLeft, 4);
+
+      const leftHexRight = stepHex(cLeft, 3);
+      const leftHexTopRight = stepHex(leftHexRight, 4);
+      const leftHexTopLeft = stepHex(leftHexTopRight, 3);
+      const leftHexLeftOpen = stepHex(leftHexTopLeft, 2);
+      const leftHexBotRight = stepHex(leftHexRight, 2);
+      const leftHexBotLeft = stepHex(leftHexBotRight, 3);
+      const leftHexStart = stepHex(leftHexBotLeft, 4);
+
+      // 1. Camada secundária cinza
+      const dimPolylines = [
+        buildPolyline(leftHexTopLeft, [4, 3, 2, 1, 2, 3]),
+        buildPolyline(stepHex(leftHexTopLeft, 3), [2, 1, 0]),
+        buildPolyline(leftHexBotLeft, [3, 2, 1, 0]),
+        buildPolyline(stepHex(leftHexLeftOpen, 3), [4, 5]),
+
+        buildPolyline(leftHexRight, [5, 0, 5, 0, 1, 2]),
+        buildPolyline(stepHex(cBotLeft, 3), [2, 1, 0, 1]),
+        buildPolyline(stepHex(stepHex(cBotLeft, 3), 2), [3, 4]),
+
+        buildPolyline(stepHex(cTopLeft, 4), [5, 3, 2]),
+        buildPolyline(stepHex(stepHex(cTopLeft, 4), 5), [0, 5, 3]),
+        buildPolyline(stepHex(cTopRight, 5), [0, 5, 4]),
+        buildPolyline(stepHex(stepHex(cTopRight, 5), 0), [1, 0, 5, 4]),
+        buildPolyline(stepHex(stepHex(stepHex(cTopRight, 5), 0), 1), [1, 2]),
+
+        buildPolyline(stepHex(cBotLeft, 1), [2, 3, 4]),
+        buildPolyline(stepHex(stepHex(cBotLeft, 1), 2), [1]),
+        buildPolyline(stepHex(cBotRight, 1), [0, 5, 0, 1, 2]),
+        buildPolyline(stepHex(stepHex(cBotRight, 1), 0), [1]),
+
+        buildPolyline(stepHex(cRight, 0, 2), [5, 0, 5]),
+        buildPolyline(stepHex(stepHex(cRight, 0, 2), 5), [4]),
+        buildPolyline(stepHex(cRight, 0, 2), [1, 0, 1]),
+        buildPolyline(stepHex(stepHex(cRight, 0, 2), 1), [2, 3])
+      ];
+
+      dimPolylines.forEach(poly => {
+        drawPolyline(poly, time, STYLE.dimStroke, 1.6, 0.7);
+      });
+
+      // 2. Trilhas principais brancas
+      const centralHex = [cLeft, cBotLeft, cBotRight, cRight, cTopRight, cTopLeft];
+      const armTopLeft = buildPolyline(cTopLeft, [4, 3, 2]);
+      const armBotLeft = buildPolyline(cBotLeft, [2, 3]);
+      const armBotRight = buildPolyline(cBotRight, [1, 0, [5, 0.35]]);
+
+      const jRight = stepHex(cRight, 0);
+      const trNode = stepHex(jRight, 5);
+      const armTopRightInner = buildPolyline(trNode, [4, 3, 2]);
+      const armTopRightOuter = buildPolyline(trNode, [0, 1]);
+      const armLowRight = buildPolyline(jRight, [1, 0, 5]);
+
+      const leftCluster = [leftHexStart, leftHexBotLeft, leftHexBotRight, leftHexRight, leftHexTopRight, leftHexTopLeft, leftHexLeftOpen];
+
+      drawPolyline(centralHex, time, STYLE.brightStroke, 2.2, 1.0);
+      drawPolyline(armTopLeft, time, STYLE.brightStroke, 2.2, 1.0);
+      drawPolyline(armBotLeft, time, STYLE.brightStroke, 2.2, 1.0);
+      drawPolyline(armBotRight, time, STYLE.brightStroke, 2.2, 1.0);
+      drawPolyline([cRight, jRight], time, STYLE.brightStroke, 2.2, 1.0);
+      drawPolyline([jRight, trNode], time, STYLE.brightStroke, 2.2, 1.0);
+      drawPolyline(armTopRightInner, time, STYLE.brightStroke, 2.2, 1.0);
+      drawPolyline(armTopRightOuter, time, STYLE.brightStroke, 2.2, 1.0);
+      drawPolyline(armLowRight, time, STYLE.brightStroke, 2.2, 1.0);
+      drawPolyline(leftCluster, time, STYLE.brightStroke, 2.2, 1.0);
+      drawPolyline([leftHexRight, stepHex(leftHexRight, 0, 0.55)], time, STYLE.brightStroke, 2.2, 1.0);
+      drawPolyline([leftHexBotLeft, stepHex(leftHexBotLeft, 1, 0.55)], time, STYLE.brightStroke, 2.2, 1.0);
+
+      // 3. Pulsos de luz correndo pelas trilhas principais
+      const mainFlowTop = [
+        leftHexStart, leftHexBotLeft, leftHexBotRight, leftHexRight,
+        cLeft, cBotLeft, cBotRight, cRight, jRight, trNode,
+        ...armTopRightOuter.slice(1)
+      ];
+      const mainFlowBot = [
+        ...armTopLeft.slice().reverse(),
+        cTopRight, cRight, jRight,
+        ...armLowRight.slice(1)
+      ];
+      const subFlowLeft = leftCluster.slice().reverse();
+      const subFlowCenterDown = [cTopLeft, cTopRight, cRight, cBotRight, ...armBotRight.slice(1)];
+
+      drawEnergyPulse(mainFlowTop, time, 1.0, 5.2, 0.0, 145);
+      drawEnergyPulse(mainFlowBot, time, 1.0, 6.4, 2.3, 130);
+      drawEnergyPulse(subFlowLeft, time, 1.0, 5.8, 1.1, 110);
+      drawEnergyPulse(subFlowCenterDown, time, 1.0, 6.8, 3.7, 120);
+
+      // 4. Nós preenchidos e anéis vazados
+      drawSolidDot(cTopLeft, time, 6.2);
+      drawSolidDot(jRight, time, 6.2);
+      drawSolidDot(leftHexBotLeft, time, 6.2);
+
+      drawRing(armTopLeft[armTopLeft.length - 1], time, 9.0);
+      drawRing(leftHexStart, time, 9.0);
+      drawRing(cBotLeft, time, 9.0);
+      drawRing(trNode, time, 9.0);
+      drawRing(armBotRight[1], time, 9.0);
+      drawRing(armLowRight[armLowRight.length - 1], time, 9.0);
+    }
+
+    // Silhueta contínua esguia da abelha Chaintech
+    function traceChaintechHalf(ctx, s) {
+      ctx.moveTo(0, -32);
+
+      ctx.quadraticCurveTo(s * 6, -40, s * 16, -42);
+      ctx.quadraticCurveTo(s * 9, -35, s * 4.2, -30);
+
+      ctx.quadraticCurveTo(s * 7.2, -26, s * 6.2, -20);
+
+      ctx.bezierCurveTo(s * 11, -24, s * 14, -31, s * 20, -35);
+      ctx.bezierCurveTo(s * 21, -30, s * 16, -24, s * 11, -16);
+
+      ctx.bezierCurveTo(s * 26, -28, s * 54, -39, s * 67, -36);
+      ctx.bezierCurveTo(s * 71, -34, s * 69, -19, s * 55, -12);
+      ctx.bezierCurveTo(s * 42, -6, s * 29, -6, s * 20, -6);
+
+      ctx.bezierCurveTo(s * 32, -5, s * 44, -4, s * 46, -1);
+      ctx.bezierCurveTo(s * 47, 4, s * 34, 8, s * 22, 4);
+      ctx.bezierCurveTo(s * 17, 2, s * 14, 1.5, s * 11.5, 2);
+
+      ctx.bezierCurveTo(s * 20, 9, s * 29, 19, s * 33, 30);
+      ctx.bezierCurveTo(s * 28, 27, s * 21, 17, s * 13, 9);
+
+      ctx.bezierCurveTo(s * 17, 18, s * 20, 29, s * 19, 40);
+      ctx.bezierCurveTo(s * 15.5, 35, s * 13.5, 24, s * 10, 14);
+
+      ctx.bezierCurveTo(s * 11.5, 26, s * 8, 40, s * 1.1, 48);
+      ctx.lineTo(s * 0.7, 57);
+      ctx.lineTo(0, 57);
+    }
+
+    function drawDivider(bx, y) {
+      ctx.save();
+      ctx.strokeStyle = STYLE.dividerStroke;
+      ctx.lineWidth = 1.2 * scale;
+      ctx.beginPath();
+      ctx.moveTo(bx - 52 * scale, y);
+      ctx.lineTo(bx - 10 * scale, y);
+      ctx.moveTo(bx + 10 * scale, y);
+      ctx.lineTo(bx + 52 * scale, y);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(bx, y - 4 * scale);
+      ctx.lineTo(bx + 4 * scale, y);
+      ctx.lineTo(bx, y + 4 * scale);
+      ctx.lineTo(bx - 4 * scale, y);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Logo "Chain TALENTS" com os conectores hexagonais característicos
+    function drawChainTalents(bx, cy) {
+      ctx.save();
+      ctx.translate(bx, cy);
+      ctx.scale(scale, scale);
+
+      // Tipografia "Chain" (superior esquerda)
+      ctx.fillStyle = STYLE.brandWhite;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
+      ctx.font = `500 28px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+      ctx.fillText("Chain", -76, -8);
+
+      // Tipografia "TALENTS" (inferior direita, caixa-alta em destaque)
+      ctx.font = `700 32px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+      ctx.fillText("TALENTS", -44, 24);
+
+      // Anel vazado + trilha superior direita (acima de "Chain")
+      ctx.strokeStyle = "rgba(232, 232, 232, 0.65)";
+      ctx.lineWidth = 1.65;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      const ringX = 8;
+      const ringY = -26;
+      ctx.beginPath();
+      ctx.arc(ringX, ringY, 6.2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(ringX, ringY);
+      ctx.lineTo(ringX + 54, ringY);
+      ctx.lineTo(ringX + 70, ringY + 28);
+      ctx.stroke();
+
+      // Ponto branco preenchido + trilha inferior esquerda (ao lado de "TALENTS")
+      const dotX = -65;
+      const dotY = 13;
+      ctx.fillStyle = STYLE.solidNode;
+      ctx.beginPath();
+      ctx.arc(dotX, dotY, 4.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(dotX, dotY);
+      ctx.lineTo(dotX + 18, dotY + 31);
+      ctx.lineTo(dotX + 68, dotY + 31);
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    // =========================================================
+    // 5. IDENTIDADE EMPILHADA À DIREITA:
+    //    CHAINTECH® (TOPO) -> CHAIN TALENTS (MEIO) -> RED HAT (BASE)
+    // =========================================================
+    function drawBrandsStacked() {
+      const bx = offsetX + 1740 * scale;
+      const topY = offsetY + 235 * scale;
+      const div1Y = offsetY + 395 * scale;
+      const midY = offsetY + 515 * scale;
+      const div2Y = offsetY + 635 * scale;
+      const botY = offsetY + 725 * scale;
+
+      ctx.save();
+      ctx.strokeStyle = STYLE.brandWhite;
+      ctx.fillStyle = STYLE.brandWhite;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      // --- BLOCO 1 (TOPO): CHAINTECH® ---
+      ctx.save();
+      ctx.translate(bx, topY - 4 * scale);
+      ctx.scale(scale * 0.98, scale * 0.98);
+      ctx.lineWidth = 1.65;
+
+      ctx.beginPath();
+      traceChaintechHalf(ctx, 1);
+      ctx.stroke();
+
+      ctx.beginPath();
+      traceChaintechHalf(ctx, -1);
+      ctx.stroke();
+      ctx.restore();
+
+      const fontSize = Math.max(14, 34 * scale);
+      ctx.font = `600 ${fontSize}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText("Chaintech", bx - 4 * scale, topY + 56 * scale);
+
+      const ctWidth = ctx.measureText("Chaintech").width;
+      ctx.font = `600 ${Math.max(9, fontSize * 0.36)}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+      ctx.fillText("®", bx - 4 * scale + ctWidth * 0.5 + 7 * scale, topY + 58 * scale);
+
+      // Divisor 1
+      drawDivider(bx, div1Y);
+
+      // --- BLOCO 2 (MEIO): CHAIN TALENTS ---
+      drawChainTalents(bx, midY);
+
+      // Divisor 2
+      drawDivider(bx, div2Y);
+
+      // --- BLOCO 3 (BASE): RED HAT MONOCROMÁTICO ---
+      ctx.save();
+      ctx.translate(bx, botY + 12 * scale);
+      ctx.scale(scale * 1.08, scale * 1.08);
+
+      ctx.fillStyle = STYLE.brandWhite;
+      ctx.beginPath();
+      ctx.moveTo(-48, 4);
+      ctx.bezierCurveTo(-50, -8, -22, -16, 8, -13);
+      ctx.bezierCurveTo(36, -10, 52, 0, 49, 13);
+      ctx.bezierCurveTo(46, 25, 16, 29, -12, 25);
+      ctx.bezierCurveTo(-36, 21, -47, 13, -48, 4);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(-29, 4);
+      ctx.bezierCurveTo(-28, -12, -23, -29, -12, -31);
+      ctx.bezierCurveTo(-6, -32, -3, -27, 2, -27);
+      ctx.bezierCurveTo(7, -27, 11, -30, 16, -28);
+      ctx.bezierCurveTo(25, -24, 28, -9, 29, 7);
+      ctx.bezierCurveTo(14, 14, -14, 13, -29, 4);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = STYLE.bg;
+      ctx.beginPath();
+      ctx.moveTo(-28.5, -2);
+      ctx.bezierCurveTo(-12, 5, 13, 6, 28.5, 0);
+      ctx.lineTo(29.2, 7.5);
+      ctx.bezierCurveTo(13, 14, -12, 13, -29.2, 5.5);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = STYLE.bg;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-9, -29);
+      ctx.quadraticCurveTo(-3, -20, 1, -11);
+      ctx.stroke();
+
+      ctx.restore();
+
+      ctx.fillStyle = STYLE.brandWhite;
+      ctx.font = `700 ${fontSize}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText("Red Hat", bx, botY + 52 * scale);
+
+      ctx.restore();
+    }
+
+    function render(time) {
+      ctx.fillStyle = STYLE.bg;
+      ctx.fillRect(0, 0, width, height);
+
+      drawNetwork(time);
+      drawBrandsStacked();
+
+      requestAnimationFrame(render);
+    }
+
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
