@@ -446,6 +446,16 @@ done
 curl -fsSL https://openrgb.org/releases/release_0.9/60-openrgb.rules | sudo tee /etc/udev/rules.d/60-openrgb.rules > /dev/null
 sudo udevadm control --reload-rules && sudo udevadm trigger
 
+# Previne crash de Qt6/fontconfig e garante acesso USB/I2C no Flatpak do OpenRGB
+rm -rf "$HOME/.cache/fontconfig" "$HOME/.var/app/org.openrgb.OpenRGB/cache/fontconfig"
+fc-cache -f 2>/dev/null || true
+if flatpak info org.openrgb.OpenRGB &>/dev/null; then
+    flatpak override --user org.openrgb.OpenRGB \
+        --device=all \
+        --nosocket=wayland \
+        --env=QT_QPA_PLATFORM=xcb
+fi
+
 echo -e "${GREEN}Aplicativos de segurança instalados.${NC}"
 
 # ==============================================================================

@@ -638,6 +638,36 @@ EOF
 
     gnome-extensions enable "user-theme@gnome-shell-extensions.gcampax.github.com" 2>/dev/null || true
     gsettings set org.gnome.shell.extensions.user-theme name 'Marcos-Shell' 2>/dev/null || true
+
+    # --- ATALHO CTRL+ALT+T PARA ABRIR O TERMINAL ---
+    echo "Configurando atalho Ctrl+Alt+T para o terminal..."
+    local TERM_CMD=""
+    if command -v ptyxis &>/dev/null; then
+        TERM_CMD="ptyxis --new-window"
+    elif command -v gnome-terminal &>/dev/null; then
+        TERM_CMD="gnome-terminal"
+    elif command -v kgx &>/dev/null; then
+        TERM_CMD="kgx"
+    fi
+
+    if [ -n "$TERM_CMD" ]; then
+        local KEY_PATH="/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/terminal/"
+        local CURRENT_LIST
+        CURRENT_LIST=$(gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings)
+
+        if [[ "$CURRENT_LIST" == "@as []" || -z "$CURRENT_LIST" ]]; then
+            gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['$KEY_PATH']"
+        elif [[ "$CURRENT_LIST" != *"$KEY_PATH"* ]]; then
+            local UPDATED_LIST="${CURRENT_LIST%]*}, '$KEY_PATH']"
+            gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "$UPDATED_LIST"
+        fi
+
+        gsettings set "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$KEY_PATH" name "Abrir Terminal"
+        gsettings set "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$KEY_PATH" command "$TERM_CMD"
+        gsettings set "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$KEY_PATH" binding "<Primary><Alt>t"
+        echo -e "${GREEN}Atalho Ctrl+Alt+T configurado ($TERM_CMD)!${NC}"
+    fi
+
 }
 
 configurar_navegador_brave() {
@@ -692,58 +722,88 @@ configurar_navegador_brave() {
     echo -e "${GREEN}Brave Browser instalado e configurado como padrao!${NC}"
 }
 
-configurar_wallpaper_hidamari() {
+configurar_wallpapers_hidamari() {
     echo -e "${YELLOW}>>> Configurando Wallpaper estatico (Wallpaper.png) e Hidamari Web...${NC}"
 
     local WALLPAPER_DIR="$HOME/Pictures/Wallpapers"
     local BACKGROUNDS_DIR="$HOME/.local/share/backgrounds"
     local WEB_WALLPAPER_DIR="$HOME/Videos/Hidamari/chaintech-wallpaper"
     local WEB_WALLPAPER_FILE="$WEB_WALLPAPER_DIR/index.html"
+    local CONFIG_DIR="$HOME/.var/app/io.github.jeffshee.Hidamari/config/hidamari"
     local SCRIPT_DIR
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$PWD}")" && pwd)"
     local DOTFILES_LINUX_DIR
-    DOTFILES_LINUX_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+    DOTFILES_LINUX_DIR="$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd || pwd)"
 
-    mkdir -p "$WALLPAPER_DIR" "$BACKGROUNDS_DIR" "$WEB_WALLPAPER_DIR" "$HOME/.config/autostart"
+    mkdir -p "$WALLPAPER_DIR" "$BACKGROUNDS_DIR" "$WEB_WALLPAPER_DIR" "$CONFIG_DIR" "$HOME/.config/autostart"
 
     # Copia wallpapers extras se existirem
     cp "$DOTFILES_LINUX_DIR/Wallpapers/White/"*.png "$WALLPAPER_DIR/" 2>/dev/null || true
     cp "$DOTFILES_LINUX_DIR/Wallpapers/Vermelho/"*.png "$WALLPAPER_DIR/" 2>/dev/null || true
 
-    # Define o Wallpaper.png da pasta Linux/Fedora como fundo estatico oficial
-    if [ -f "$SCRIPT_DIR/Wallpaper.png" ]; then
-        cp "$SCRIPT_DIR/Wallpaper.png" "$WALLPAPER_DIR/Wallpaper.png"
-        cp "$SCRIPT_DIR/Wallpaper.png" "$BACKGROUNDS_DIR/Wallpaper.png"
+    # Localiza Wallpaper.png em caminhos esperados
+    local WALLPAPER_SRC=""
+    for candidate in \
+        "$SCRIPT_DIR/Wallpaper.png" \
+        "$PWD/Wallpaper.png" \
+        "$HOME/Dotfiles/Linux/Fedora/Wallpaper.png" \
+        "$HOME/Downloads/Dotfiles/Linux/Fedora/Wallpaper.png"
+    do
+        if [ -f "$candidate" ]; then
+            WALLPAPER_SRC="$candidate"
+            break
+        fi
+    done
+
+    if [ -n "$WALLPAPER_SRC" ]; then
+        cp "$WALLPAPER_SRC" "$WALLPAPER_DIR/Wallpaper.png"
+        cp "$WALLPAPER_SRC" "$BACKGROUNDS_DIR/Wallpaper.png"
         gsettings set org.gnome.desktop.background picture-uri "file://$BACKGROUNDS_DIR/Wallpaper.png"
         gsettings set org.gnome.desktop.background picture-uri-dark "file://$BACKGROUNDS_DIR/Wallpaper.png"
         gsettings set org.gnome.desktop.background picture-options 'zoom'
         echo -e "${GREEN}Wallpaper estatico definido para $BACKGROUNDS_DIR/Wallpaper.png.${NC}"
     else
-        echo -e "${YELLOW}[!] Arquivo '$SCRIPT_DIR/Wallpaper.png' nao encontrado; mantendo wallpaper atual.${NC}"
+        echo -e "${YELLOW}[!] Arquivo Wallpaper.png nao encontrado; mantendo wallpaper atual.${NC}"
     fi
 
     echo "Instalando Hidamari Wallpaper Changer via Flathub..."
     flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo 2>/dev/null || true
     flatpak install flathub io.github.jeffshee.Hidamari -y --noninteractive
-    flatpak override --user io.github.jeffshee.Hidamari --filesystem="$HOME/Videos"
+    flatpak override --user io.github.jeffshee.Hidamari \
+        --filesystem="$HOME/Videos:ro" \
+        --filesystem="$HOME/Pictures:ro" \
+        --env=WEBKIT_DISABLE_DMABUF_RENDERER=1
 
-    # Autostart: inicia o Hidamari minimizado/background apos o desktop carregar
+    # Autostart no GNOME após o carregamento da sessão
     cat <<EOF > "$HOME/.config/autostart/io.github.jeffshee.Hidamari.desktop"
 [Desktop Entry]
 Type=Application
 Name=Hidamari
 Comment=Web Wallpaper for Linux
-Exec=sh -c "sleep 4 && flatpak run io.github.jeffshee.Hidamari -b"
+Exec=/usr/bin/flatpak run io.github.jeffshee.Hidamari -b
 Icon=io.github.jeffshee.Hidamari
 Terminal=false
 Categories=Utility;
 X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=5
 EOF
 
-    if [ -f "$SCRIPT_DIR/index.html" ]; then
-        cp "$SCRIPT_DIR/index.html" "$WEB_WALLPAPER_FILE"
-        local CONFIG_DIR="$HOME/.var/app/io.github.jeffshee.Hidamari/config/hidamari"
-        mkdir -p "$CONFIG_DIR"
+    # Localiza index.html em caminhos esperados
+    local INDEX_SRC=""
+    for candidate in \
+        "$SCRIPT_DIR/index.html" \
+        "$PWD/index.html" \
+        "$HOME/Dotfiles/Linux/Fedora/index.html" \
+        "$HOME/Downloads/Dotfiles/Linux/Fedora/index.html"
+    do
+        if [ -f "$candidate" ]; then
+            INDEX_SRC="$candidate"
+            break
+        fi
+    done
+
+    if [ -n "$INDEX_SRC" ]; then
+        cp "$INDEX_SRC" "$WEB_WALLPAPER_FILE"
         cat <<EOF > "$CONFIG_DIR/config.json"
 {
    "version": 4,
@@ -763,9 +823,9 @@ EOF
    "is_first_time": false
 }
 EOF
-        echo -e "${GREEN}Hidamari configurado em MODE_WEBPAGE com fallback estatico!${NC}"
+        echo -e "${GREEN}Hidamari configurado em MODE_WEBPAGE com $WEB_WALLPAPER_FILE!${NC}"
     else
-        echo -e "${YELLOW}[!] Arquivo '$SCRIPT_DIR/index.html' nao encontrado; Hidamari instalado sem alterar config.json.${NC}"
+        echo -e "${YELLOW}[!] Arquivo index.html nao encontrado; Hidamari e autostart configurados sem alterar o modo atual.${NC}"
     fi
 }
 
@@ -779,7 +839,7 @@ configurar_conky() {
     local THEME_DIR="$CONKY_DIR/Gotham"
     mkdir -p "$THEME_DIR" "$HOME/.config/autostart"
 
-    # 2. Cria o arquivo de configuração do tema Gotham (cor preta em 111111)
+    # 2. Cria o arquivo de configuração do tema Gotham (cor preta em 9E9E9E)
     cat <<'EOF' > "$THEME_DIR/Gotham"
 conky.config = {
     use_xft = true,
@@ -810,9 +870,9 @@ conky.config = {
 };
 
 conky.text = [[
-${color EAEAEA}${font DejaVu Sans:bold:size=54}${time %I:%M}${font}${color 111111}${font DejaVu Sans:size=22}  ${time %d} ${color EAEAEA}${font DejaVu Sans:size=13}${execi 60 LC_TIME=en_US.UTF-8 date +%B} ${time %Y}${font}
-${color 111111}${font DejaVu Sans:size=20}${execi 60 LC_TIME=en_US.UTF-8 date +%A}${font}
-${voffset 6}${font DejaVu Sans:size=10}${color 111111}HD ${color EAEAEA}${fs_free /}/${fs_size /}   ${color 111111}RAM ${color EAEAEA}$mem/$memmax   ${color 111111}CPU ${color EAEAEA}${cpu cpu0}%${font}
+${color EAEAEA}${font DejaVu Sans:bold:size=54}${time %I:%M}${font}${color 9E9E9E}${font DejaVu Sans:size=22}  ${time %d} ${color EAEAEA}${font DejaVu Sans:size=13}${execi 60 LC_TIME=en_US.UTF-8 date +%B} ${time %Y}${font}
+${color 9E9E9E}${font DejaVu Sans:size=20}${execi 60 LC_TIME=en_US.UTF-8 date +%A}${font}
+${voffset 6}${font DejaVu Sans:size=10}${color 9E9E9E}HD ${color EAEAEA}${fs_free /}/${fs_size /}   ${color 9E9E9E}RAM ${color EAEAEA}$mem/$memmax   ${color 9E9E9E}CPU ${color EAEAEA}${cpu cpu0}%${font}
 ]];
 EOF
 
@@ -1190,6 +1250,16 @@ if getent group i2c >/dev/null 2>&1; then
 fi
 echo "i2c-dev" | sudo tee /etc/modules-load.d/i2c-dev.conf >/dev/null
 sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# Previne crash de Qt6/fontconfig e garante acesso USB/I2C no Flatpak do OpenRGB
+rm -rf "$HOME/.cache/fontconfig" "$HOME/.var/app/org.openrgb.OpenRGB/cache/fontconfig"
+fc-cache -f 2>/dev/null || true
+if flatpak info org.openrgb.OpenRGB &>/dev/null; then
+    flatpak override --user org.openrgb.OpenRGB \
+        --device=all \
+        --nosocket=wayland \
+        --env=QT_QPA_PLATFORM=xcb
+fi
 
 # ==============================================================================
 # LIMPEZA SEGURA POS-SETUP
