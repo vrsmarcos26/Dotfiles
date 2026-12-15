@@ -1006,7 +1006,7 @@ menu-border-color='rgba(60,60,60,0.596667)'
 menu-button-appearance='Icon'
 menu-button-icon='resource:///org/gnome/shell/extensions/arcmenu/icons/scalable/actions/distro-fedora-symbolic.svg'
 menu-button-icon-size=22
-menu-layout='Eleven'
+menu-layout='11'
 multi-lined-labels=true
 override-menu-theme=true
 prefs-visible-page=0
@@ -1022,6 +1022,53 @@ update-notifier-project-version=70
 EOF
 
     echo -e "${GREEN}Configurações de Extensões importadas com sucesso!${NC}"
+}
+
+configurar_arcmenu_w11_fedora() {
+    echo -e "${YELLOW}>>> Configurando ArcMenu estilo Windows 11 (Fedora)...${NC}"
+
+    dconf write /org/gnome/shell/extensions/arcmenu/menu-layout "'11'"
+    dconf write /org/gnome/shell/extensions/arcmenu/menu-button-appearance "'Icon'"
+    dconf write /org/gnome/shell/extensions/arcmenu/menu-button-icon "'resource:///org/gnome/shell/extensions/arcmenu/icons/scalable/actions/distro-fedora-symbolic.svg'"
+    dconf write /org/gnome/shell/extensions/arcmenu/menu-button-icon-size 22
+    dconf write /org/gnome/shell/extensions/arcmenu/override-menu-theme true
+    dconf write /org/gnome/shell/extensions/arcmenu/menu-background-color "'rgba(32,32,34,0.72)'"
+    dconf write /org/gnome/shell/extensions/arcmenu/menu-border-color "'rgba(255,255,255,0.08)'"
+    dconf write /org/gnome/shell/extensions/arcmenu/menu-border-radius 12
+    dconf write /org/gnome/shell/extensions/arcmenu/menu-height 680
+    dconf write /org/gnome/shell/extensions/arcmenu/search-entry-border-radius "(true, 8)"
+    dconf write /org/gnome/shell/extensions/arcmenu/force-menu-location "'BottomCentered'"
+
+    local ARCMENU_DIR
+    ARCMENU_DIR=$(find "$HOME/.local/share/gnome-shell/extensions/arcmenu@arcmenu.com" \
+                       "/usr/share/gnome-shell/extensions/arcmenu@arcmenu.com" \
+                       -maxdepth 0 2>/dev/null | head -n 1)
+
+    if [ -n "$ARCMENU_DIR" ] && [ -f "$ARCMENU_DIR/menuButton.js" ]; then
+        local SUDO=""
+        [ -w "$ARCMENU_DIR/menuButton.js" ] || SUDO="sudo"
+
+        [ -e "$ARCMENU_DIR/menuButton.js.bak" ] || $SUDO cp "$ARCMENU_DIR/menuButton.js" "$ARCMENU_DIR/menuButton.js.bak"
+
+        $SUDO python3 - "$ARCMENU_DIR/menuButton.js" <<'PYEOF'
+from pathlib import Path
+import re
+import sys
+
+path = Path(sys.argv[1])
+txt = path.read_text(encoding="utf-8")
+
+pattern = re.compile(
+    r"(case Constants\.MenuLocation\.BOTTOM_CENTERED:\s*x = xCentered;\s*y = yBottom)(?:\s*-\s*\d+)?(;\s*break;)"
+)
+new_txt, count = pattern.subn(r"\1 - 56\2", txt, count=1)
+if count > 0:
+    path.write_text(new_txt, encoding="utf-8")
+PYEOF
+        echo -e "${GREEN}ArcMenu Windows 11 aplicado no Fedora (-56px acima da barra).${NC}"
+    else
+        echo -e "${YELLOW}[!] Diretório do ArcMenu não encontrado no Fedora; dconf salvo.${NC}"
+    fi
 }
 
 # ==============================================================================
@@ -1159,6 +1206,7 @@ case "$MODO_ESCOLHIDO" in
         configurar_wallpapers_hidamari
         configurar_conky
         configurar_extensoes_gnome
+        configurar_arcmenu_w11_fedora
 
         instalar_categoria_flatpak "SEGURANCA & PRIVACIDADE" "${FLATPAK_PERSONAL_SECURITY[@]}"
         instalar_categoria_flatpak "UTILITARIOS DO SISTEMA" "${FLATPAK_UTILS[@]}"
@@ -1201,6 +1249,7 @@ case "$MODO_ESCOLHIDO" in
             TRUE "7. Wallpapers Estaticos e Animacao Hidamari"
             TRUE "8. Monitoramento Conky (Widget Gotham no Desktop)"
             TRUE "9. Extensoes Gnome (ArcMenu Eleven + Blur My Shell)"
+            TRUE "9.1 CONFIGURANDO ARCMENU ESTILO WINDOWS 11 (FEDORA)"
             TRUE "10. Stack Dev & CyberSec (Podman/Docker, Nmap, Wireshark, SQLMap, NVM, SDKMAN)"
         )
 
@@ -1221,6 +1270,7 @@ case "$MODO_ESCOLHIDO" in
             if [[ "$AJUSTES_SELECIONADOS" == *"7. Wallpapers"* ]]; then configurar_wallpapers_hidamari; fi
             if [[ "$AJUSTES_SELECIONADOS" == *"8. Monitoramento"* ]]; then configurar_conky; fi
             if [[ "$AJUSTES_SELECIONADOS" == *"9. Extensoes"* ]]; then configurar_extensoes_gnome; fi
+            if [[ "$AJUSTES_SELECIONADOS" == *"9.1 CONFIGURANDO ARCMENU"* ]]; then configurar_arcmenu_w11_fedora; fi
             if [[ "$AJUSTES_SELECIONADOS" == *"10. Stack Dev"* ]]; then configurar_stack_dev_cybersec; fi
         fi
         ;;
