@@ -195,21 +195,55 @@ EOF
         echo -e "${GREEN}Flathub configurado.${NC}"
     fi
 
-    # 4. Atualizacoes automaticas de seguranca (equivalente ao unattended-upgrades)
-    if ! rpm -q dnf-automatic &>/dev/null; then
-        echo -e "${YELLOW}[!] Instalando dnf-automatic...${NC}"
-        sudo dnf install -y dnf-automatic
+    # 4. Atualizacoes automaticas (DNF5 primeiro, com fallback para DNF4 / RHEL)
+    local PKG_AUTO=""
+    if dnf info dnf5-plugin-automatic &>/dev/null; then
+        PKG_AUTO="dnf5-plugin-automatic"
+    elif dnf info dnf-automatic &>/dev/null; then
+        PKG_AUTO="dnf-automatic"
     fi
 
-    if [ -f /etc/dnf/automatic.conf ]; then
-        echo -e "${YELLOW}[!] Configurando dnf-automatic para aplicar atualizações de segurança...${NC}"
-        sudo cp /etc/dnf/automatic.conf /etc/dnf/automatic.conf.backup
-        sudo sed -i 's/^upgrade_type = .*/upgrade_type = security/' /etc/dnf/automatic.conf
-        sudo sed -i 's/^download_updates = .*/download_updates = yes/' /etc/dnf/automatic.conf
-        sudo sed -i 's/^apply_updates = .*/apply_updates = yes/' /etc/dnf/automatic.conf
+    if [ -n "$PKG_AUTO" ]; then
+        if ! rpm -q "$PKG_AUTO" &>/dev/null; then
+            echo -e "${YELLOW}[!] Instalando $PKG_AUTO...${NC}"
+            sudo dnf install -y "$PKG_AUTO"
+        fi
+    else
+        echo -e "${YELLOW}[!] Nenhum pacote de atualização automática (dnf5-plugin-automatic / dnf-automatic) encontrado nos repositórios.${NC}"
+    fi
 
-        sudo systemctl enable --now dnf-automatic.timer
-        echo -e "${GREEN}Atualizações automáticas de segurança ativadas (dnf-automatic.timer).${NC}"
+    echo -e "${YELLOW}[!] Configurando /etc/dnf/automatic.conf...${NC}"
+    if [ ! -f /etc/dnf/automatic.conf ]; then
+        sudo tee /etc/dnf/automatic.conf >/dev/null <<'EOF'
+[commands]
+upgrade_type = security
+download_updates = yes
+apply_updates = yes
+EOF
+    else
+        sudo cp /etc/dnf/automatic.conf /etc/dnf/automatic.conf.backup
+        for chave in "upgrade_type = security" "download_updates = yes" "apply_updates = yes"; do
+            nome_chave="${chave%% *}"
+            if grep -qE "^${nome_chave}\s*=" /etc/dnf/automatic.conf; then
+                sudo sed -i "s|^${nome_chave}\s*=.*|${chave}|" /etc/dnf/automatic.conf
+            else
+                echo "$chave" | sudo tee -a /etc/dnf/automatic.conf >/dev/null
+            fi
+        done
+    fi
+
+    local TIMER_AUTO=""
+    if systemctl list-unit-files dnf5-automatic.timer &>/dev/null; then
+        TIMER_AUTO="dnf5-automatic.timer"
+    elif systemctl list-unit-files dnf-automatic.timer &>/dev/null; then
+        TIMER_AUTO="dnf-automatic.timer"
+    fi
+
+    if [ -n "$TIMER_AUTO" ]; then
+        sudo systemctl enable --now "$TIMER_AUTO"
+        echo -e "${GREEN}Atualizações automáticas ativadas ($TIMER_AUTO).${NC}"
+    else
+        echo -e "${YELLOW}[!] Nenhum timer automático (dnf5-automatic.timer / dnf-automatic.timer) encontrado.${NC}"
     fi
 
     # 5. Notificacao de atualizacoes no GNOME Software (equivalente ao update-notifier)
@@ -533,13 +567,19 @@ configurar_visual_gnome() {
         glib-compile-schemas "$DTP_SCHEMA_DIR" 2>/dev/null || true
 
         dtp_set() {
-            gsettings --schemadir "$DTP_SCHEMA_DIR" set org.gnome.shell.extensions.dash-to-panel "$1" "$2"
+            if gsettings --schemadir "$DTP_SCHEMA_DIR" writable org.gnome.shell.extensions.dash-to-panel "$1" &>/dev/null; then
+                gsettings --schemadir "$DTP_SCHEMA_DIR" set org.gnome.shell.extensions.dash-to-panel "$1" "$2"
+            fi
         }
 
         # Esconder Automaticamente (Intellihide)
         dtp_set intellihide true
-        # Margem da barra
+
+        # Margem da barra (inteiro no schema v74+; fallback para panel-margin em versões antigas)
+        dtp_set panel-side-margins 4
+        dtp_set panel-top-bottom-margins 4
         dtp_set panel-margin 4
+
         # Arredondamento dos cantos
         dtp_set global-border-radius 5
         # Sobrepor opacidade do tema
@@ -552,6 +592,8 @@ configurar_visual_gnome() {
         dtp_set panel-sizes '{"0":37}'
         # Comprimento da barra (100 = 100% da largura)
         dtp_set panel-lengths '{"0":100}'
+        # Sincronizar layout entre monitores quando houver mais de uma tela
+        dtp_set panel-element-positions-monitors-sync true
         # Ordem e visibilidade dos elementos da barra
         dtp_set panel-element-positions '{"0":[
          {"element":"activitiesButton","visible":true,"position":"stackedTL"},
@@ -578,13 +620,14 @@ configurar_visual_gnome() {
 
     cat <<'EOF' > "$THEME_CSS"
 /* --- CUSTOMIZACAO DO MARCOS --- */
-.popup-menu-content {
+.popup-menu-boxpointer,
+.popup-menu-content,
+.popup-menu.panel-menu .popup-menu-content,
+.quick-settings,
+.quick-settings-grid {
     background-color: rgba(34, 43, 48, 0.45) !important;
-    box-shadow: 0 6px 12px rgba(0, 0, 0, 0.4);
-}
-#mode-dark .popup-menu-content,
-.popup-menu-content.panel-menu {
-    background-color: rgba(34, 43, 48, 0.45) !important;
+    border-color: rgba(255, 255, 255, 0.12) !important;
+    box-shadow: 0 6px 12px rgba(0, 0, 0, 0.4) !important;
 }
 EOF
 
@@ -597,36 +640,86 @@ EOF
     gsettings set org.gnome.shell.extensions.user-theme name 'Marcos-Shell' 2>/dev/null || true
 }
 
-configurar_wallpapers_hidamari() {
-    echo -e "${YELLOW}>>> Configurando Wallpapers estaticos e Wallpaper Web Hidamari...${NC}"
+configurar_navegador_brave() {
+    echo -e "${YELLOW}>>> Verificando navegadores instalados e migrando para o Brave...${NC}"
+
+    # 1. Varredura e remocao de navegadores RPM/DNF (ex: Firefox padrao do Fedora)
+    NAVEGADORES_RPM=("firefox" "firefox-langpacks" "chromium" "google-chrome-stable")
+    for nav in "${NAVEGADORES_RPM[@]}"; do
+        if rpm -q "$nav" &>/dev/null; then
+            echo "Removendo pacote RPM: $nav..."
+            sudo dnf remove -y "$nav"
+        fi
+    done
+
+    # 2. Varredura e remocao de navegadores Flatpak, caso existam
+    NAVEGADORES_FLATPAK=("org.mozilla.firefox" "org.chromium.Chromium" "com.google.Chrome")
+    if command -v flatpak &>/dev/null; then
+        for app_id in "${NAVEGADORES_FLATPAK[@]}"; do
+            if flatpak info "$app_id" &>/dev/null; then
+                echo "Removendo Flatpak: $app_id..."
+                flatpak uninstall -y --noninteractive "$app_id"
+            fi
+        done
+    fi
+
+    # 3. Instalacao oficial do Brave Browser (nativo via DNF)
+    if ! command -v brave-browser &>/dev/null; then
+        echo "Adicionando repositorio oficial do Brave..."
+        sudo dnf install -y dnf-plugins-core
+        sudo dnf config-manager addrepo --from-repofile=https://brave-browser-rpm-release.s3.brave.com/brave-browser.repo --overwrite 2>/dev/null || \
+            sudo dnf config-manager --add-repo https://brave-browser-rpm-release.s3.brave.com/brave-browser.repo
+        sudo rpm --import https://brave-browser-rpm-release.s3.brave.com/brave-core.asc
+
+        echo "Instalando Brave Browser..."
+        sudo dnf install -y brave-browser
+    else
+        echo -e "${GREEN}[OK] Brave Browser ja esta instalado.${NC}"
+    fi
+
+    # Garante que o Zenity permaneça instalado (não seja removido como dependência órfã do Firefox)
+    if ! command -v zenity &>/dev/null; then
+        sudo dnf install -y zenity
+    else
+        sudo dnf mark user zenity &>/dev/null || true
+    fi
+
+    # 4. Define o Brave como navegador padrao do sistema
+    if command -v xdg-settings &>/dev/null && [ -f /usr/share/applications/brave-browser.desktop ]; then
+        xdg-settings set default-web-browser brave-browser.desktop 2>/dev/null || true
+    fi
+
+    echo -e "${GREEN}Brave Browser instalado e configurado como padrao!${NC}"
+}
+
+configurar_wallpaper_hidamari() {
+    echo -e "${YELLOW}>>> Configurando Wallpaper estatico (Wallpaper.png) e Hidamari Web...${NC}"
 
     local WALLPAPER_DIR="$HOME/Pictures/Wallpapers"
     local BACKGROUNDS_DIR="$HOME/.local/share/backgrounds"
     local WEB_WALLPAPER_DIR="$HOME/Videos/Hidamari/chaintech-wallpaper"
     local WEB_WALLPAPER_FILE="$WEB_WALLPAPER_DIR/index.html"
     local SCRIPT_DIR
-    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$PWD}")" && pwd)"
     local DOTFILES_LINUX_DIR
     DOTFILES_LINUX_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-    mkdir -p "$WALLPAPER_DIR" "$BACKGROUNDS_DIR" "$WEB_WALLPAPER_DIR"
+    mkdir -p "$WALLPAPER_DIR" "$BACKGROUNDS_DIR" "$WEB_WALLPAPER_DIR" "$HOME/.config/autostart"
 
+    # Copia wallpapers extras se existirem
     cp "$DOTFILES_LINUX_DIR/Wallpapers/White/"*.png "$WALLPAPER_DIR/" 2>/dev/null || true
     cp "$DOTFILES_LINUX_DIR/Wallpapers/Vermelho/"*.png "$WALLPAPER_DIR/" 2>/dev/null || true
-    cp "$WALLPAPER_DIR/"*.png "$BACKGROUNDS_DIR/" 2>/dev/null || true
 
-    if [ -f "$BACKGROUNDS_DIR/white.png" ]; then
-        gsettings set org.gnome.desktop.background picture-uri "file://$BACKGROUNDS_DIR/white.png"
-        gsettings set org.gnome.desktop.background picture-uri-dark "file://$BACKGROUNDS_DIR/white.png"
-        echo -e "${GREEN}Configuracoes de wallpaper estatico aplicadas.${NC}"
-    fi
-
-    if [ -f "$SCRIPT_DIR/index.html" ]; then
-        cp "$SCRIPT_DIR/index.html" "$WEB_WALLPAPER_FILE"
-        echo -e "${GREEN}Wallpaper web copiado de $SCRIPT_DIR/index.html para $WEB_WALLPAPER_FILE.${NC}"
+    # Define o Wallpaper.png da pasta Linux/Fedora como fundo estatico oficial
+    if [ -f "$SCRIPT_DIR/Wallpaper.png" ]; then
+        cp "$SCRIPT_DIR/Wallpaper.png" "$WALLPAPER_DIR/Wallpaper.png"
+        cp "$SCRIPT_DIR/Wallpaper.png" "$BACKGROUNDS_DIR/Wallpaper.png"
+        gsettings set org.gnome.desktop.background picture-uri "file://$BACKGROUNDS_DIR/Wallpaper.png"
+        gsettings set org.gnome.desktop.background picture-uri-dark "file://$BACKGROUNDS_DIR/Wallpaper.png"
+        gsettings set org.gnome.desktop.background picture-options 'zoom'
+        echo -e "${GREEN}Wallpaper estatico definido para $BACKGROUNDS_DIR/Wallpaper.png.${NC}"
     else
-        echo -e "${RED}[!] Arquivo '$SCRIPT_DIR/index.html' nao encontrado.${NC}"
-        return 1
+        echo -e "${YELLOW}[!] Arquivo '$SCRIPT_DIR/Wallpaper.png' nao encontrado; mantendo wallpaper atual.${NC}"
     fi
 
     echo "Instalando Hidamari Wallpaper Changer via Flathub..."
@@ -634,9 +727,24 @@ configurar_wallpapers_hidamari() {
     flatpak install flathub io.github.jeffshee.Hidamari -y --noninteractive
     flatpak override --user io.github.jeffshee.Hidamari --filesystem="$HOME/Videos"
 
-    local CONFIG_DIR="$HOME/.var/app/io.github.jeffshee.Hidamari/config/hidamari"
-    mkdir -p "$CONFIG_DIR"
-    cat <<EOF > "$CONFIG_DIR/config.json"
+    # Autostart: inicia o Hidamari minimizado/background apos o desktop carregar
+    cat <<EOF > "$HOME/.config/autostart/io.github.jeffshee.Hidamari.desktop"
+[Desktop Entry]
+Type=Application
+Name=Hidamari
+Comment=Web Wallpaper for Linux
+Exec=sh -c "sleep 4 && flatpak run io.github.jeffshee.Hidamari -b"
+Icon=io.github.jeffshee.Hidamari
+Terminal=false
+Categories=Utility;
+X-GNOME-Autostart-enabled=true
+EOF
+
+    if [ -f "$SCRIPT_DIR/index.html" ]; then
+        cp "$SCRIPT_DIR/index.html" "$WEB_WALLPAPER_FILE"
+        local CONFIG_DIR="$HOME/.var/app/io.github.jeffshee.Hidamari/config/hidamari"
+        mkdir -p "$CONFIG_DIR"
+        cat <<EOF > "$CONFIG_DIR/config.json"
 {
    "version": 4,
    "mode": "MODE_WEBPAGE",
@@ -655,21 +763,10 @@ configurar_wallpapers_hidamari() {
    "is_first_time": false
 }
 EOF
-
-    mkdir -p "$HOME/.config/autostart"
-    cat <<EOF > "$HOME/.config/autostart/io.github.jeffshee.Hidamari.desktop"
-[Desktop Entry]
-Type=Application
-Name=Hidamari
-Comment=Web Wallpaper for Linux
-Exec=flatpak run io.github.jeffshee.Hidamari --background
-Icon=io.github.jeffshee.Hidamari
-Terminal=false
-Categories=Utility;
-X-GNOME-Autostart-enabled=true
-EOF
-
-    echo -e "${GREEN}Hidamari configurado em MODE_WEBPAGE e adicionado ao autostart!${NC}"
+        echo -e "${GREEN}Hidamari configurado em MODE_WEBPAGE com fallback estatico!${NC}"
+    else
+        echo -e "${YELLOW}[!] Arquivo '$SCRIPT_DIR/index.html' nao encontrado; Hidamari instalado sem alterar config.json.${NC}"
+    fi
 }
 
 configurar_conky() {
@@ -682,45 +779,40 @@ configurar_conky() {
     local THEME_DIR="$CONKY_DIR/Gotham"
     mkdir -p "$THEME_DIR" "$HOME/.config/autostart"
 
-    # 2. Cria o arquivo de configuração do tema Gotham
+    # 2. Cria o arquivo de configuração do tema Gotham (cor preta em 111111)
     cat <<'EOF' > "$THEME_DIR/Gotham"
 conky.config = {
     use_xft = true,
-    font = 'Sans:size=8',
-    xftalpha = 0.1,
+    font = 'DejaVu Sans:size=9',
     update_interval = 1,
     total_run_times = 0,
     own_window = true,
     own_window_type = 'normal',
-    own_window_transparent = true,
     own_window_hints = 'undecorated,below,sticky,skip_taskbar,skip_pager',
-    own_window_colour = '000000',
-    own_window_argb_visual = true,
-    own_window_argb_value = 0,
+    own_window_colour = '#00000000',
     double_buffer = true,
     draw_shades = false,
     draw_outline = false,
     draw_borders = false,
     draw_graph_borders = false,
-    default_color = 'white',
-    default_shade_color = 'red',
-    default_outline_color = 'green',
+    default_color = 'EAEAEA',
     alignment = 'top_left',
-    gap_x = 100,
-    gap_y = 70,
+    gap_x = 80,
+    gap_y = 60,
     no_buffers = true,
     uppercase = false,
     cpu_avg_samples = 2,
     net_avg_samples = 1,
     override_utf8_locale = true,
-    use_spacer = 'yes',
-    minimum_width = 0,
-    minimum_height = 0,
+    use_spacer = 'none',
+    minimum_width = 460,
+    minimum_height = 170,
 };
 
 conky.text = [[
-${voffset 10}${color EAEAEA}${font Sans:pixelsize=110}${time %I:%M}${font}${voffset -78}${offset 10}${color FFA300}${font Sans:pixelsize=40}${time %d} ${voffset -15}${color EAEAEA}${font Sans:pixelsize=20}${execi 60 LC_TIME=en_US.UTF-8 date +%B} ${time %Y}${font}${voffset 22}${font Sans:pixelsize=52}${offset -140}${execi 60 LC_TIME=en_US.UTF-8 date +%A}${font}
-${voffset 1}${offset 12}${font Sans:pixelsize=12}${color FFA300}HD ${offset 9}$color${fs_free /} / ${fs_size /}${offset 30}${color FFA300}RAM ${offset 9}$color$mem / $memmax${offset 30}${color FFA300}CPU ${offset 9}$color${cpu cpu0}%
+${color EAEAEA}${font DejaVu Sans:bold:size=54}${time %I:%M}${font}${color 111111}${font DejaVu Sans:size=22}  ${time %d} ${color EAEAEA}${font DejaVu Sans:size=13}${execi 60 LC_TIME=en_US.UTF-8 date +%B} ${time %Y}${font}
+${color 111111}${font DejaVu Sans:size=20}${execi 60 LC_TIME=en_US.UTF-8 date +%A}${font}
+${voffset 6}${font DejaVu Sans:size=10}${color 111111}HD ${color EAEAEA}${fs_free /}/${fs_size /}   ${color 111111}RAM ${color EAEAEA}$mem/$memmax   ${color 111111}CPU ${color EAEAEA}${cpu cpu0}%${font}
 ]];
 EOF
 
@@ -728,7 +820,7 @@ EOF
     cat <<'EOF' > "$CONKY_DIR/conky-startup.sh"
 #!/bin/sh
 sleep 8
-killall conky 2>/dev/null || true
+pkill -9 -x conky 2>/dev/null || true
 cd "$HOME/.conky/Gotham" || exit 1
 conky -c "$HOME/.conky/Gotham/Gotham" -d
 EOF
@@ -990,6 +1082,7 @@ case "$MODO_ESCOLHIDO" in
         echo -e "${GREEN}>>> Executando MODO MINIMO...${NC}"
         limpar_bloatware
         configurar_seguranca_dns
+        configurar_navegador_brave
         configurar_atualizacoes_repos
         instalar_categoria_flatpak "SEGURANCA & PRIVACIDADE" "${FLATPAK_PERSONAL_SECURITY[@]}"
         ;;
@@ -997,6 +1090,7 @@ case "$MODO_ESCOLHIDO" in
         echo -e "${GREEN}>>> Executando MODO COMPLETO (Sua Fortaleza Digital)...${NC}"
         limpar_bloatware
         configurar_seguranca_dns
+        configurar_navegador_brave
         configurar_atualizacoes_repos
         configurar_hardware_grub
         configurar_webapps
@@ -1039,6 +1133,7 @@ case "$MODO_ESCOLHIDO" in
         OPCOES_SISTEMA=(
             TRUE "1. Limpar Bloatware (Remover LibreOffice, Brasero, Clima, etc)"
             TRUE "2. Seguranca e Privacidade (firewalld, DNS Cloudflare, Limpeza Auto)"
+            TRUE "2.1 CONFIGURANDO O BRAVE"
             TRUE "3. Repositorios RPM Fusion, DNF Rapido e Updates Automaticos"
             TRUE "4. Drivers de Hardware (CPU/GPU) e Tema GRUB Vimix"
             TRUE "5. WebApps Isolados (TryHackMe, HackTheBox, Notion, HackingClub)"
@@ -1058,6 +1153,7 @@ case "$MODO_ESCOLHIDO" in
         if [ -n "$AJUSTES_SELECIONADOS" ]; then
             if [[ "$AJUSTES_SELECIONADOS" == *"1. Limpar"* ]]; then limpar_bloatware; fi
             if [[ "$AJUSTES_SELECIONADOS" == *"2. Seguranca"* ]]; then configurar_seguranca_dns; fi
+            if [[ "$AJUSTES_SELECIONADOS" == *"2.1 CONFIGURANDO O BRAVE"* ]]; then configurar_navegador_brave; fi
             if [[ "$AJUSTES_SELECIONADOS" == *"3. Repositorios"* ]]; then configurar_atualizacoes_repos; fi
             if [[ "$AJUSTES_SELECIONADOS" == *"4. Drivers"* ]]; then configurar_hardware_grub; fi
             if [[ "$AJUSTES_SELECIONADOS" == *"5. WebApps"* ]]; then configurar_webapps; fi
@@ -1079,20 +1175,26 @@ esac
 # 4. REGRAS OPENRGB E FINALIZACAO
 # ==============================================================================
 echo -e "${YELLOW}>>> Configurando permissoes de hardware para o OpenRGB...${NC}"
-if dnf info openrgb-udev-rules &>/dev/null; then
-    sudo dnf install -y openrgb-udev-rules
-else
-    if curl -fsSL https://openrgb.org/releases/release_0.9/60-openrgb.rules -o /tmp/60-openrgb.rules; then
+if ! sudo dnf install -y openrgb-udev-rules 2>/dev/null; then
+    if curl -fsSL "https://openrgb.org/releases/release_0.9/60-openrgb.rules" -o /tmp/60-openrgb.rules && [ -s /tmp/60-openrgb.rules ]; then
         sudo mv /tmp/60-openrgb.rules /etc/udev/rules.d/60-openrgb.rules
+        sudo chmod 644 /etc/udev/rules.d/60-openrgb.rules
+    else
+        echo -e "${YELLOW}[!] Nao foi possivel baixar as regras udev do OpenRGB agora.${NC}"
     fi
 fi
+
+# Habilita acesso I2C para controle de RGB em placa-mae/RAM (PC fisico)
+if getent group i2c >/dev/null 2>&1; then
+    sudo usermod -aG i2c "$USER" 2>/dev/null || true
+fi
+echo "i2c-dev" | sudo tee /etc/modules-load.d/i2c-dev.conf >/dev/null
 sudo udevadm control --reload-rules && sudo udevadm trigger
 
 # ==============================================================================
-# LIMPEZA PROFUNDA E DEFINITIVA POS-SETUP
+# LIMPEZA SEGURA POS-SETUP
 # ==============================================================================
-echo -e "${YELLOW}>>> Realizando limpeza profunda de pacotes orfaos, cache e runtimes...${NC}"
-sudo dnf autoremove -y
+echo -e "${YELLOW}>>> Limpando cache DNF e runtimes Flatpak nao utilizados...${NC}"
 sudo dnf clean all
 flatpak uninstall --unused -y
 
